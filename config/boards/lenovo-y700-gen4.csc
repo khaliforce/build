@@ -17,15 +17,20 @@ declare -g BOARD_FIRMWARE_INSTALL="-full"
 declare -g WITH_GRUB="${WITH_GRUB:-yes}"
 
 if [[ "${WITH_GRUB}" == "yes" ]]; then
+	# On Lenovo Y700 Gen4, EFI/BOOT/BOOTAA64.EFI is tiny, so the 512 MiB EFI
+	# partition previously added manually on UFS LUN0 should be sufficient.
+	# Pin its size independently of upstream defaults to avoid having to
+	# repartition the existing UFS LUN when those defaults change.
+	declare -g UEFISIZE=512
 	declare -g UEFI_GRUB_TERMINAL="gfxterm"
-	declare -g GRUB_CMDLINE_LINUX_DEFAULT="rootwait quiet video=efifb:off efi=noruntime clk_ignore_unused regulator_ignore_unused pd_ignore_unused"
+	declare -g GRUB_CMDLINE_LINUX_DEFAULT="rootwait quiet video=efifb:off efi=noruntime"
 	declare -g SERIALCON="${SERIALCON:-tty0}"
 	declare -g BOOT_FDT_FILE="qcom/sm8750-lenovo-elden.dtb"
 
 	enable_extension "lenovo-y700-gen4-grub-split-image"
 else
 	declare -g -a ABL_DTB_LIST=("sm8750-lenovo-elden")
-	declare -g BOOTIMG_CMDLINE_EXTRA="rootwait rw console=tty0 quiet clk_ignore_unused regulator_ignore_unused pd_ignore_unused"
+	declare -g BOOTIMG_CMDLINE_EXTRA="rootwait rw console=tty0 quiet"
 
 	function post_family_tweaks_bsp__lenovo-y700-gen4_kernel_postinst() {
 		install -Dm755 $SRC/packages/bsp/lenovo-y700-gen4/zz-update-abl-kernel $destination/etc/kernel/postinst.d/
@@ -52,6 +57,35 @@ function post_family_tweaks_bsp__lenovo-y700-gen4_alsa_ucm_conf() {
 	mkdir -p "${alsa_ucm_dir}/conf.d/sm8750"
 	ln -sfn "../../Qualcomm/sm8750/Lenovo-Y700-Gen4/Lenovo-Y700-Gen4.conf" \
 		"${alsa_ucm_dir}/conf.d/sm8750/Lenovo-Y700-Gen4.conf"
+}
+
+function post_family_tweaks__lenovo-y700-gen4_packages() {
+	case "${RELEASE}" in
+		trixie | forky | resolute) ;;
+		*)
+			display_alert "Skipping Lenovo Elden packages" "unsupported release: ${RELEASE}" "warn"
+			return 0
+			;;
+	esac
+
+	local version="0.5.2"
+	local base_url="${GITHUB_SOURCE}/retro98boy/lenovo-elden-sensors/releases/download/v${version}"
+	local cache_dir="${SRC}/cache/download/lenovo-elden-sensors"
+	local -a pkgs=(lenovo-elden-sensors lenovo-elden-charge lenovo-elden-tools)
+
+	mkdir -p "${cache_dir}"
+	local pkg filename url deb
+	for pkg in "${pkgs[@]}"; do
+		filename="${pkg}_${version}.${RELEASE}_arm64.deb"
+		url="${base_url}/${filename}"
+		deb="$(mktemp "${cache_dir}/${pkg}.XXXXXX.deb")"
+		run_host_command_logged curl --fail --location --retry 3 --connect-timeout 15 --max-time 300 \
+			--proto '=https' --proto-redir '=https' \
+			--output "${deb}" "${url}"
+		install_deb_chroot "${deb}"
+		rm -f "${deb}" "${SDCARD}/root/$(basename "${deb}")"
+	done
+	do_with_retries 3 chroot_sdcard_apt_get_install fonts-noto-cjk
 }
 
 function post_family_tweaks_bsp__lenovo-y700-gen4_usb_gadget() {
@@ -137,7 +171,6 @@ function post_family_tweaks_bsp__lenovo-y700-gen4_bsp_firmware_in_initrd() {
 		add_firmware "qcom/gen80000_gmu.bin" # Extra one for gpu
 		add_firmware "qcom/gen80000_sqe.fw" # Extra one for gpu
 		add_firmware "qcom/gen80000_aqe.fw" # Extra one for gpu
-		add_firmware "qcom/vpu/vpu30_p4.mbn" # Extra one for vpu
 		# Extra one for wifi
 		for f in $(find /lib/firmware/ath12k/WCN7860/hw2.0 -type f) ; do
 		add_firmware "${f#/lib/firmware/}"
