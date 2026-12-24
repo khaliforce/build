@@ -43,8 +43,23 @@ case $BRANCH in
 		declare -g KERNEL_MAJOR_MINOR="7.4"
 		declare -g LINUXFAMILY=rockchip64
 		declare -g LINUXCONFIG='linux-rockchip64-'$BRANCH
+		enable_extension "kernel-rust"
 		;;
 esac
+
+# Drivers that boards of the family need for what their device trees describe.
+function custom_kernel_config__rockchip64_board_drivers() {
+	[[ "${LINUXFAMILY}" == "rockchip64" ]] || return 0
+	# The gamepad of the GameForce Ace. Kernels without the driver patch drop
+	# the option.
+	opts_m+=(CONFIG_JOYSTICK_GAMEFORCE_ACE)
+	# ROCK 5 ITX gives its USB hub a reset GPIO and a supply, Orange Pi 5 Pro
+	# gives its USB-A connector a VBUS supply. Only onboard_usb_dev drives them.
+	opts_y+=(CONFIG_USB_ONBOARD_DEV)
+	# The 3.1 inch DSI screen of TaishanPi 1M sets its backlight through a GP7101.
+	# Kernels without the driver patch (6.18) drop the option.
+	opts_y+=(CONFIG_BACKLIGHT_GP7101)
+}
 
 # rockchip64 (used mainly for RK3399) legacy kernel 4.4 is dead code
 
@@ -161,7 +176,7 @@ case "$BOOT_SOC" in
 		;;
 
 	rk3566)
-		CPUMAX=${CPUMAX:="1800000"}
+		CPUMAX=${CPUMAX:="1992000"} # clamped to 1800000 unless the opp-2ghz overlay adds the 1992 MHz OPP
 		BOOT_SCENARIO="${BOOT_SCENARIO:=spl-blobs}"
 		DDR_BLOB="${DDR_BLOB:-"rk35/rk3566_ddr_1056MHz_v1.21.bin"}"
 		BL31_BLOB="${BL31_BLOB:-"rk35/rk3568_bl31_v1.44.elf"}"
@@ -392,16 +407,22 @@ write_uboot_platform_ufs() {
 	[[ $(type -t run_host_command_logged) == function ]] && logging_prelude="run_host_command_logged"
 
 	if [[ -f $1/idbloader.img && -f $1/u-boot.itb ]]; then
-		${logging_prelude} dd if=$1/idbloader.img of=$2 bs=4096 seek=8 conv=notrunc,fsync status=none
+		${logging_prelude} dd if=$1/idbloader.img of=$2 bs=4096 seek=8 conv=notrunc,fsync status=none || return 1
 		${logging_prelude} dd if=$1/u-boot.itb of=$3 bs=4096 seek=2048 conv=notrunc,fsync status=none
 	else
 		echo "write_uboot_platform_ufs: no idbloader.img + u-boot.itb pair in $1; board hook must override."
-		exit 1
+		return 1
 	fi
 }
 
+# $5: the image to write. armbian-install selects it from BOOTLOADER_MTD_IMAGE(_SATA).
+# Without $5, write the only image, or ask in a dialog.
 write_uboot_platform_mtd() {
-	FILES=$(find "$1" -maxdepth 1 -type f \( -name "rkspi_loader*.img" -o -name "u-boot-rockchip-spi*.bin" \))
+	if [[ -n "${5:-}" ]]; then
+		FILES="$5"
+	else
+		FILES=$(find "$1" -maxdepth 1 -type f \( -name "rkspi_loader*.img" -o -name "u-boot-rockchip-spi*.bin" \))
+	fi
 	if [ -z "$FILES" ]; then
 		echo "No SPI image found."
 		exit 1

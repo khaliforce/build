@@ -127,8 +127,8 @@
 	pinctrl-names = "default";
 	phy-mode = "rgmii";
 	phy-handle = <&ext_rgmii_phy>;
-	allwinner,tx-delay-ps = <700>;
-	allwinner,rx-delay-ps = <2000>;
+	allwinner,tx-delay-ps = <500>;
+	allwinner,rx-delay-ps = <1600>;
 };
 
 &ehci0 {
@@ -206,6 +206,7 @@
 		reset-assert-us = <20000>;
 		reset-deassert-us = <100000>;
 		reset-gpios = <&pio 8 6 GPIO_ACTIVE_LOW>; /* PI6, active-low nRST */
+		maxio,led1-link-all-speeds;
 	};
 };
 
@@ -363,6 +364,20 @@
 &reg_dcdc3 {
     regulator-min-microvolt = <1500000>;
     regulator-max-microvolt = <1500000>;
+};
+
+/*
+ * eFuse speed bin 0 (0x2000). Upstream excludes bin 0 from 1512MHz
+ * (opp-supported-hw 0x2a covers bins 1/3/5 only) and gives it no
+ * voltage there, so voltage setting fails with -EINVAL and the CPU
+ * sticks at 720MHz. Enable bin 0 with the speed1/speed3 voltage.
+ * The vendor system runs this board at 1512MHz with the same eFuse.
+ */
+&cpu_opp_table {
+	opp-1512000000 {
+		opp-supported-hw = <0x2b>;
+		opp-microvolt-speed0 = <1100000>;
+	};
 };
 
 

@@ -28,8 +28,13 @@ OVERLAY_DIR="/boot/dtb/amlogic/overlay"
 # This is an extension method, put directly in meson64_common. A "built-in" extension if you will.
 # Bring in LibreELEC's amlogic-boot-fip repo, which is the authoritative source for FIP blobs.
 # To add FIP blobs for a new board, send a PR there, they're awesome.
+# Update the commit when LibreELEC/amlogic-boot-fip changes.
+# UBOOT_HASH_EXTRA makes a new commit rebuild U-Boot of the boards that use it.
+declare -g LIBREELEC_FIP_COMMIT="b7e6f0cf01caaafbdba32ff6143eda84919106c0"
+declare -g UBOOT_HASH_EXTRA="${UBOOT_HASH_EXTRA:-} libreelec-fip-${LIBREELEC_FIP_COMMIT}"
+
 function fetch_sources_tools__libreelec_amlogic_fip() {
-	fetch_from_repo "https://github.com/LibreELEC/amlogic-boot-fip" "amlogic-boot-fip" "branch:master"
+	fetch_from_repo "https://github.com/LibreELEC/amlogic-boot-fip" "amlogic-boot-fip" "commit:${LIBREELEC_FIP_COMMIT}"
 }
 
 # this family does not need it
@@ -63,14 +68,18 @@ function custom_kernel_config__enable_rtl88x2cs_driver() {
 	opts_m+=("CONFIG_RTL8822CS")
 }
 
-# ODROID-HC4, Khadas VIM3 and VIM3L, Banana Pi M2S and CM4IO enable PCIe in their
-# device tree. Without the port services their root port has no driver: nothing
-# moves it to D3hot for suspend, and AER stays unserviced.
-function custom_kernel_config__meson64_pcie_port_services() {
+# Drivers that boards of the family need for what their device trees describe.
+function custom_kernel_config__meson64_board_drivers() {
+	# ODROID-HC4, Khadas VIM3 and VIM3L, Banana Pi M2S and CM4IO enable PCIe in their
+	# device tree. Without the port services their root port has no driver: nothing
+	# moves it to D3hot for suspend, and AER stays unserviced.
 	opts_y+=(
 		CONFIG_PCIEPORTBUS
 		CONFIG_PCIEAER
 	)
+	# ODROID-N2, N2+, C2 and C4 give their USB hub a reset GPIO and a supply.
+	# Only onboard_usb_dev drives them.
+	opts_y+=(CONFIG_USB_ONBOARD_DEV)
 }
 
 # this helper function includes postprocess for s400 and its variants.
