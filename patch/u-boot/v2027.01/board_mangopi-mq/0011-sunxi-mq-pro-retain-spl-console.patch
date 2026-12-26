@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: khaliforce <kforce@gmail.com>
+Date: Sat, 26 Dec 2026 18:43:25 +0900
+Subject: sunxi: preserve MQ Pro SPL output through DRAM initialization
+
+Expose DRAM and boot device diagnostics in Linux. Document the verified firmware combinations.
+---
+ .../dts/sun20i-d1-mangopi-mq-pro-u-boot.dtsi  |  3 +
+ board/sunxi/Kconfig-riscv                     |  8 +++
+ board/sunxi/d1.c                              | 70 ++++++++++++++++++-
+ drivers/serial/serial-uclass.c                |  3 +-
+ include/mqpro_bootlog.h                       |  1 +
+ 5 files changed, 83 insertions(+), 2 deletions(-)
+
+diff --git a/arch/riscv/dts/sun20i-d1-mangopi-mq-pro-u-boot.dtsi b/arch/riscv/dts/sun20i-d1-mangopi-mq-pro-u-boot.dtsi
+index ebdb9778d53e..f794cf572089 100644
+--- a/arch/riscv/dts/sun20i-d1-mangopi-mq-pro-u-boot.dtsi
++++ b/arch/riscv/dts/sun20i-d1-mangopi-mq-pro-u-boot.dtsi
+@@ -13,6 +13,9 @@
+ 	chosen {
+ 		/* Address, size, ready flag set by OpenSBI for this boot. */
+ 		widora,mqpro-bootlog = <0x4c000000 0x10000 0>;
++#ifdef CONFIG_SPL_MQPRO_BOOTLOG
++		widora,mqpro-spl-log-size = <0>;
++#endif
+ 	};
+ };
+ #endif
+diff --git a/board/sunxi/Kconfig-riscv b/board/sunxi/Kconfig-riscv
+index 6180b975b6a9..061be17001fd 100644
+--- a/board/sunxi/Kconfig-riscv
++++ b/board/sunxi/Kconfig-riscv
+@@ -17,6 +17,14 @@ config MQPRO_BOOTLOG
+ 	  Keep late UART output, including GRUB via the EFI console, in
+ 	  64 KiB of RAM. Stop at OS handoff or the U-Boot prompt.
+ 
++config SPL_MQPRO_BOOTLOG
++	bool "Include SPL UART output in the MQ Pro boot log"
++	depends on MQPRO_BOOTLOG && SPL_OPENSBI && SPL_SERIAL
++	default y
++	help
++	  Keep the last 4 KiB of SPL UART output in SRAM. Pass the log
++	  to a compatible OpenSBI in DRAM before entering the firmware.
++
+ config SYS_CPU
+ 	default "c906"
+ 
+diff --git a/board/sunxi/d1.c b/board/sunxi/d1.c
+index 64c44f75c2b3..d0bffcd19c8a 100644
+--- a/board/sunxi/d1.c
++++ b/board/sunxi/d1.c
+@@ -92,6 +92,69 @@ unsigned long spl_mmc_get_uboot_raw_sector(struct mmc *mmc,
+ }
+ 
+ #if defined(CONFIG_XPL_BUILD)
++#if CONFIG_IS_ENABLED(MQPRO_BOOTLOG)
++/* The D1 SPL BSS lives in DRAM. Keep early state in the loaded SRAM image. */
++static struct {
++	u32 next;
++	u32 used;
++	u8 data[4096];
++} spl_log __section(".data") = {};
++
++static fdt32_t *spl_log_size;
++
++void mqpro_bootlog_putc(char ch)
++{
++	spl_log.data[spl_log.next++] = ch;
++	if (spl_log.next == sizeof(spl_log.data))
++		spl_log.next = 0;
++	if (spl_log.used < sizeof(spl_log.data))
++		spl_log.used++;
++}
++
++static void mqpro_spl_log_setup(void *fdt, const struct ram_info *info)
++{
++	const fdt32_t *prop;
++	fdt32_t *size;
++	int chosen, len;
++
++	if (info->base != CFG_SYS_SDRAM_BASE ||
++	    info->size < MQPRO_LOG_ADDR - CFG_SYS_SDRAM_BASE + MQPRO_LOG_SIZE)
++		return;
++
++	chosen = fdt_path_offset(fdt, "/chosen");
++	if (chosen < 0)
++		return;
++
++	prop = fdt_getprop(fdt, chosen, "widora,mqpro-bootlog", &len);
++	if (!prop || len != 3 * sizeof(*prop) ||
++	    fdt32_to_cpu(prop[0]) != MQPRO_LOG_ADDR ||
++	    fdt32_to_cpu(prop[1]) != MQPRO_LOG_SIZE || prop[2])
++		return;
++
++	size = fdt_getprop_w(fdt, chosen, "widora,mqpro-spl-log-size", &len);
++	if (size && len == sizeof(*size) && !*size)
++		spl_log_size = size;
++}
++
++void spl_board_prepare_for_boot(void)
++{
++	struct mqpro_log *log = (void *)MQPRO_LOG_ADDR;
++	u32 tail = spl_log.used - spl_log.next;
++
++	if (!spl_log_size || !spl_log.used)
++		return;
++
++	memset(log, 0, sizeof(*log));
++	mqpro_log_init(log);
++	memcpy(log->data, spl_log.data + spl_log.next, tail);
++	memcpy(log->data + tail, spl_log.data, spl_log.next);
++	log->start = spl_log.used;
++	log->size = spl_log.used;
++	flush_dcache_range(MQPRO_LOG_ADDR, MQPRO_LOG_ADDR + MQPRO_LOG_SIZE);
++	*spl_log_size = cpu_to_fdt32(spl_log.used);
++}
++#endif
++
+ int spl_board_init_f(void)
+ {
+ 	struct udevice *dev;
+@@ -129,6 +192,11 @@ void spl_perform_board_fixups(struct spl_image_info *image)
+ 	ret = fdt_fixup_memory(image->fdt_addr, info.base, info.size);
+ 	if (ret)
+ 		panic("Failed to update memory DT\n");
++
++#if CONFIG_IS_ENABLED(MQPRO_BOOTLOG)
++	if (image->os == IH_OS_OPENSBI)
++		mqpro_spl_log_setup(image->fdt_addr, &info);
++#endif
+ }
+ #else
+ int board_init(void)
+@@ -155,7 +223,7 @@ static struct mqpro_log *mqpro_opensbi_log(const void *fdt)
+ {
+ 	const fdt32_t *prop;
+ 	struct mqpro_log *log;
+-	phys_addr_t addr = 0x4c000000;
++	phys_addr_t addr = MQPRO_LOG_ADDR;
+ 	int chosen, len;
+ 
+ 	chosen = fdt_path_offset(fdt, "/chosen");
+diff --git a/drivers/serial/serial-uclass.c b/drivers/serial/serial-uclass.c
+index 0da86ab83fc1..5f87181973d0 100644
+--- a/drivers/serial/serial-uclass.c
++++ b/drivers/serial/serial-uclass.c
+@@ -269,7 +269,8 @@ static void _serial_putc(struct udevice *dev, char ch)
+ 	} while (err == -EAGAIN);
+ 
+ #if CONFIG_IS_ENABLED(MQPRO_BOOTLOG)
+-	if (!err && (gd->flags & GD_FLG_RELOC) && dev == gd->cur_serial_dev)
++	if (!err && dev == gd->cur_serial_dev &&
++	    (IS_ENABLED(CONFIG_SPL_BUILD) || (gd->flags & GD_FLG_RELOC)))
+ 		mqpro_bootlog_putc(ch);
+ #endif
+ 
+diff --git a/include/mqpro_bootlog.h b/include/mqpro_bootlog.h
+index fc048596b89b..a5ab817f8520 100644
+--- a/include/mqpro_bootlog.h
++++ b/include/mqpro_bootlog.h
+@@ -5,6 +5,7 @@
+ #include <linux/types.h>
+ 
+ /* Linux fs/pstore/ram_core.c, console zone without ECC. */
++#define MQPRO_LOG_ADDR 0x4c000000UL
+ #define MQPRO_LOG_SIZE 0x10000
+ /* Linux fs/pstore/ram_core.c: PERSISTENT_RAM_SIG ("DBGC" in little-endian memory). */
+ #define MQPRO_LOG_SIG  0x43474244
+-- 
+Armbian
+
